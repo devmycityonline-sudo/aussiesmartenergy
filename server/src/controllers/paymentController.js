@@ -135,31 +135,51 @@ export const createPayment = async (req, res, next) => {
         }
 
         // Step 2: Build Return URL for ANZ Hosted Checkout
-        // Auto-detect frontend domain from request origin/referer or FRONTEND_URL env
+        // Determine canonical frontend domain, strictly ensuring https://www.aussiesmartenergy.com.au on production
         const reqOrigin = req.get('origin') || req.get('referer');
-        let frontendUrl = process.env.FRONTEND_URL;
+        let frontendUrl = (process.env.FRONTEND_URL || '').trim();
         if (!frontendUrl && reqOrigin) {
             try {
                 const parsed = new URL(reqOrigin);
                 frontendUrl = `${parsed.protocol}//${parsed.host}`;
             } catch (_) {}
         }
+
+        // Production safety guard: Normalize apex domain to www so requests never hit the timing-out non-www IP (200.97.172.154)
+        if (frontendUrl.includes('aussiesmartenergy.com.au') && !frontendUrl.includes('www.aussiesmartenergy.com.au')) {
+            frontendUrl = frontendUrl.replace('://aussiesmartenergy.com.au', '://www.aussiesmartenergy.com.au');
+        }
+
         if (!frontendUrl) {
-            frontendUrl = 'http://localhost:5173';
+            frontendUrl = process.env.NODE_ENV === 'production'
+                ? 'https://www.aussiesmartenergy.com.au'
+                : 'http://localhost:5173';
         }
         frontendUrl = frontendUrl.replace(/\/$/, '');
         const returnUrl = `${frontendUrl}/payment/result?paymentId=${payment._id}`;
 
         // Step 3: Create Hosted Checkout Session via ANZ Worldline Service
-        const checkoutSession = await createHostedCheckoutSession({
-            orderId: payment.orderId,
-            projectNumber: req.body.projectNumber || payment.orderId,
-            amountInCents,
-            currency: payment.currency,
-            returnUrl,
-            customer: payment.customer,
-            packageDetails: payment.packageDetails,
-        });
+        let checkoutSession;
+        try {
+            checkoutSession = await createHostedCheckoutSession({
+                orderId: payment.orderId,
+                projectNumber: req.body.projectNumber || payment.orderId,
+                amountInCents,
+                currency: payment.currency,
+                returnUrl,
+                customer: payment.customer,
+                packageDetails: payment.packageDetails,
+            });
+        } catch (sessionErr) {
+            // Prevent orphan PENDING records: mark FAILED immediately with error diagnostics if session init fails
+            payment.status = 'FAILED';
+            payment.rawResponse = {
+                error: sessionErr.message || 'Session creation failed',
+                failedAt: new Date().toISOString(),
+            };
+            await payment.save();
+            throw sessionErr;
+        }
 
         // Step 4: Update payment record with checkout details
         payment.hostedCheckoutId = checkoutSession.hostedCheckoutId;
@@ -445,7 +465,28 @@ export const syncPaymentStatus = async (req, res, next) => {
                 await payment.save();
             } catch (err) {
                 console.warn('⚠️ Could not sync with ANZ API:', err.message);
+                return res.status(400).json({
+                    success: false,
+                    message: `ANZ Gateway sync failed: ${err.message}`,
+                    data: payment,
+                });
             }
+        } else {
+            // No hosted checkout session was created for this payment record
+            if (payment.status === 'PENDING') {
+                payment.status = 'FAILED';
+                payment.rawResponse = {
+                    ...payment.rawResponse,
+                    syncNote: 'Marked FAILED: No ANZ Hosted Checkout ID found for this record.',
+                    syncedAt: new Date().toISOString(),
+                };
+                await payment.save();
+            }
+            return res.json({
+                success: true,
+                message: 'No ANZ Hosted Checkout session exists for this transaction. Status updated to FAILED.',
+                data: payment,
+            });
         }
 
         return res.json({

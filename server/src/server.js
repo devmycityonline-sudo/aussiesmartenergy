@@ -40,6 +40,8 @@ const allowedOrigins = [
     'http://localhost:5175',
     'https://aussiesmartenergy.vercel.app',
     'https://aussiesmartenergy.onrender.com',
+    'https://www.aussiesmartenergy.com.au',
+    'https://aussiesmartenergy.com.au',
     'http://192.168.1.11:5176',
     process.env.FRONTEND_URL,
 ].filter(Boolean);

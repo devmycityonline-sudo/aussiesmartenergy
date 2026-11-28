@@ -228,7 +228,14 @@ export const createHostedCheckoutSession = async ({
             if (body && (body.redirectUrl || body.hostedCheckoutRedirectUrl || body.hostedCheckoutId || body.partialRedirectUrl)) {
                 let redirectUrl = body.redirectUrl || body.hostedCheckoutRedirectUrl;
                 if (!redirectUrl && body.partialRedirectUrl) {
-                    redirectUrl = `https://${host}/${body.partialRedirectUrl.replace(/^\//, '')}`;
+                    const cleanPartial = body.partialRedirectUrl.replace(/^\//, '');
+                    if (cleanPartial.startsWith('http://') || cleanPartial.startsWith('https://')) {
+                        redirectUrl = cleanPartial;
+                    } else if (cleanPartial.startsWith(host)) {
+                        redirectUrl = `https://${cleanPartial}`;
+                    } else {
+                        redirectUrl = `https://${host}/${cleanPartial}`;
+                    }
                 } else if (redirectUrl && !redirectUrl.startsWith('http')) {
                     redirectUrl = `https://${host}/${redirectUrl.replace(/^\//, '')}`;
                 }
@@ -267,7 +274,10 @@ export const createHostedCheckoutSession = async ({
     // Local Test Simulation Mode - ONLY allowed if PAYMENT_MODE=simulation in local dev
     if (isSimulation) {
         const mockHostedCheckoutId = `hc_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-        const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+        let frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+        if (frontendUrl.includes('aussiesmartenergy.com.au') && !frontendUrl.includes('www.aussiesmartenergy.com.au')) {
+            frontendUrl = frontendUrl.replace('://aussiesmartenergy.com.au', '://www.aussiesmartenergy.com.au');
+        }
         const amountVal = (amountInCents / 100).toFixed(2);
         const constructedRedirectUrl = `${frontendUrl}/hostedcheckout/HostedCheckout/${mockHostedCheckoutId}?returnUrl=${encodeURIComponent(returnUrl)}&amount=${amountVal}&projectNumber=${encodeURIComponent(formattedProjectNumber)}&email=${encodeURIComponent(customer.email || '')}`;
 
