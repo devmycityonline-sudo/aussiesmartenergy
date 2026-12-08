@@ -1,9 +1,42 @@
 import Enquiry from '../models/Enquiry.js';
 import { successResponse, errorResponse } from '../utils/apiResponse.js';
+import { escapeRegex } from '../middleware/security.js';
+import { notifyOwnerNewEnquiry } from '../services/enquiryNotificationService.js';
 
 export const createEnquiry = async (req, res, next) => {
     try {
-        const enquiry = await Enquiry.create(req.body);
+        const {
+            firstName,
+            lastName,
+            email,
+            phone,
+            address = '',
+            message = '',
+            consent = false,
+            formType = 'contact',
+        } = req.body;
+
+        const enquiry = await Enquiry.create({
+            firstName: String(firstName || '').trim(),
+            lastName: String(lastName || '').trim(),
+            email: String(email || '').trim().toLowerCase(),
+            phone: String(phone || '').trim(),
+            address: String(address || '').trim(),
+            message: String(message || '').trim(),
+            consent: Boolean(consent),
+            formType,
+            source: 'website',
+        });
+
+        try {
+            await notifyOwnerNewEnquiry(enquiry);
+        } catch (emailErr) {
+            console.error(
+                `❌ [EnquiryNotification] Unexpected dispatch error for enquiry ${enquiry?._id || 'n/a'}:`,
+                emailErr?.message || 'Unknown error'
+            );
+        }
+
         return successResponse(res, enquiry, 'Enquiry submitted successfully', 201);
     } catch (error) {
         next(error);
@@ -22,11 +55,12 @@ export const getAllEnquiries = async (req, res, next) => {
 
         const query = {};
         if (search) {
+            const safeSearch = escapeRegex(search);
             query.$or = [
-                { firstName: { $regex: search, $options: 'i' } },
-                { lastName: { $regex: search, $options: 'i' } },
-                { email: { $regex: search, $options: 'i' } },
-                { message: { $regex: search, $options: 'i' } },
+                { firstName: { $regex: safeSearch, $options: 'i' } },
+                { lastName: { $regex: safeSearch, $options: 'i' } },
+                { email: { $regex: safeSearch, $options: 'i' } },
+                { message: { $regex: safeSearch, $options: 'i' } },
             ];
         }
 

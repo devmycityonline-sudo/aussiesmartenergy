@@ -1,5 +1,5 @@
 import { Routes, Route, useLocation } from 'react-router-dom'
-import { useEffect } from 'react'
+import { useEffect, lazy, Suspense } from 'react'
 import Navbar from './components/Navbar'
 import Footer from './components/Footer'
 import ScrollToTopButton from './components/ScrollToTopButton'
@@ -37,10 +37,13 @@ import AdminHeadlines from './pages/AdminHeadlines'
 import AdminPayments from './pages/AdminPayments'
 import AdminSEO from './pages/AdminSEO'
 import PaymentResult from './pages/PaymentResult'
-import ANZWorldlineHostedCheckoutSimulator from './pages/ANZWorldlineHostedCheckoutSimulator'
 import CommercialCustomize from './pages/CommercialCustomize'
 import PayOnline from './pages/PayOnline'
 import VEUIncentives from './pages/VEUIncentives'
+
+const ANZWorldlineHostedCheckoutSimulator = import.meta.env.DEV
+  ? lazy(() => import('./pages/ANZWorldlineHostedCheckoutSimulator'))
+  : null;
 
 function App() {
   const location = useLocation();
@@ -118,7 +121,16 @@ function App() {
         <Route path="/make-payment" element={<PayOnline />} />
         <Route path="/veu-incentives" element={<VEUIncentives />} />
         <Route path="/rebates/veu-incentives" element={<VEUIncentives />} />
-        <Route path="/hostedcheckout/HostedCheckout/:sessionId" element={<ANZWorldlineHostedCheckoutSimulator />} />
+        {import.meta.env.DEV && ANZWorldlineHostedCheckoutSimulator && (
+          <Route
+            path="/hostedcheckout/HostedCheckout/:sessionId"
+            element={
+              <Suspense fallback={null}>
+                <ANZWorldlineHostedCheckoutSimulator />
+              </Suspense>
+            }
+          />
+        )}
 
         {/* Admin Routes */}
         <Route path="/login/admin" element={<AdminLogin />} />

@@ -80,6 +80,11 @@ const ReviewSchema = new mongoose.Schema({
         type: Number,
         default: 0,
     },
+    lastSyncedAt: {
+        type: Date,
+        default: null,
+        index: true,
+    },
 }, { timestamps: true });
 
 export default mongoose.model('Review', ReviewSchema);

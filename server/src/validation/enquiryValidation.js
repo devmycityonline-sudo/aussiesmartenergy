@@ -1,10 +1,11 @@
 import { body, validationResult } from 'express-validator';
 
 export const validateEnquiry = [
-    body('firstName').trim().notEmpty().withMessage('First name is required'),
-    body('lastName').trim().notEmpty().withMessage('Last name is required'),
-    body('email').isEmail().withMessage('Please provide a valid email'),
+    body('firstName').isString().withMessage('First name must be text').trim().notEmpty().withMessage('First name is required'),
+    body('lastName').isString().withMessage('Last name must be text').trim().notEmpty().withMessage('Last name is required'),
+    body('email').isString().withMessage('Email must be text').trim().isEmail().withMessage('Please provide a valid email'),
     body('phone')
+        .isString().withMessage('Phone must be text')
         .trim()
         .notEmpty().withMessage('Phone is required')
         .custom((val) => {
@@ -20,15 +21,16 @@ export const validateEnquiry = [
             }
             return true;
         }),
-    body('address').optional({ values: 'falsy' }).trim(),
-    body('message').optional({ values: 'falsy' }).trim(),
-    body('consent').optional().isBoolean(),
-    body('formType').optional().isIn([
-        'hero', 'contact',
-        'residential-6.6kw', 'residential-10.5kw', 'residential-13.2kw',
-        'commercial-20kw', 'commercial-30kw', 'commercial-50kw', 'commercial-100kw',
-        'savings-check', 'finance-plan', 'general',
-    ]).withMessage('Invalid form type'),
+    body('address').optional({ values: 'falsy' }).isString().withMessage('Address must be text').trim(),
+    body('message').optional({ values: 'falsy' }).isString().withMessage('Message must be text').trim(),
+    body('consent').optional().isBoolean().withMessage('Consent must be true or false'),
+    body('formType')
+        .optional({ values: 'falsy' })
+        .isString().withMessage('Invalid form type')
+        .trim()
+        .toLowerCase()
+        .matches(/^[a-z0-9][a-z0-9_-]{0,99}$/)
+        .withMessage('Invalid form type'),
     (req, res, next) => {
         const errors = validationResult(req);
         if (!errors.isEmpty()) {

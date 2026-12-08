@@ -16,6 +16,45 @@ const NAVY_MID = '#133ea1ff';
 const GREEN = '#39b54a';
 const GREEN_DARK = '#2e9a3d';
 
+const formatFormTypeLabel = (formType) => {
+  const clean = String(formType || '').trim().toLowerCase();
+  if (!clean) return 'General';
+  if (clean === 'hero') return 'Hero Form';
+  if (clean === 'contact') return 'Contact Us';
+  if (clean === 'veu-rebate-enquiry') return 'VEU Rebate';
+  if (clean === 'nsw-battery-finance-calculator') return 'NSW Calculator';
+  if (clean === 'commercial-proposal') return 'Commercial Proposal';
+  if (clean.startsWith('residential-')) return `Residential · ${clean.replace('residential-', '').toUpperCase()}`;
+  if (clean.startsWith('commercial-')) return `Commercial · ${clean.replace('commercial-', '').toUpperCase()}`;
+  if (clean.startsWith('quote-')) return `Battery · ${clean.replace('quote-', '').replace(/-/g, ' ').toUpperCase()}`;
+  return clean.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+};
+
+const getFormTypeBadgeStyle = (formType, lightBg = false) => {
+  const clean = String(formType || '').trim().toLowerCase();
+  if (clean === 'hero') {
+    return { background: `${GREEN}18`, color: lightBg ? GREEN_DARK : GREEN, border: `1px solid ${GREEN}35` };
+  }
+  if (clean === 'contact') {
+    return lightBg
+      ? { background: 'rgba(37,99,235,0.1)', color: '#2563eb', border: '1px solid rgba(37,99,235,0.25)' }
+      : { background: 'rgba(96,165,250,0.12)', color: '#60a5fa', border: '1px solid rgba(96,165,250,0.25)' };
+  }
+  if (clean.startsWith('residential')) {
+    return lightBg
+      ? { background: 'rgba(124,58,237,0.1)', color: '#7c3aed', border: '1px solid rgba(124,58,237,0.25)' }
+      : { background: 'rgba(167,139,250,0.15)', color: '#a78bfa', border: '1px solid rgba(167,139,250,0.3)' };
+  }
+  if (clean.includes('veu')) {
+    return lightBg
+      ? { background: 'rgba(2,132,199,0.1)', color: '#0369a1', border: '1px solid rgba(2,132,199,0.25)' }
+      : { background: 'rgba(56,189,248,0.15)', color: '#38bdf8', border: '1px solid rgba(56,189,248,0.3)' };
+  }
+  return lightBg
+    ? { background: 'rgba(5,150,105,0.1)', color: '#059669', border: '1px solid rgba(5,150,105,0.25)' }
+    : { background: 'rgba(52,211,153,0.12)', color: '#34d399', border: '1px solid rgba(52,211,153,0.3)' };
+};
+
 const AdminDashboard = () => {
   const navigate = useNavigate();
 
@@ -327,24 +366,9 @@ const AdminDashboard = () => {
                     <div className="flex items-center justify-between gap-2 mb-3">
                       <span
                         className="inline-flex px-2.5 py-1 rounded-full text-xs font-bold leading-tight"
-                        style={
-                          enquiry.formType === 'hero'
-                            ? { background: `${GREEN}18`, color: GREEN, border: `1px solid ${GREEN}35` }
-                            : enquiry.formType === 'contact'
-                              ? { background: 'rgba(96,165,250,0.12)', color: '#60a5fa', border: '1px solid rgba(96,165,250,0.25)' }
-                              : enquiry.formType?.startsWith('residential')
-                                ? { background: 'rgba(167,139,250,0.15)', color: '#a78bfa', border: '1px solid rgba(167,139,250,0.3)' }
-                                : { background: 'rgba(52,211,153,0.12)', color: '#34d399', border: '1px solid rgba(52,211,153,0.3)' }
-                        }
+                        style={getFormTypeBadgeStyle(enquiry.formType)}
                       >
-                        {enquiry.formType === 'hero'
-                          ? 'Hero Form'
-                          : enquiry.formType === 'contact'
-                            ? 'Contact Us'
-                            : enquiry.formType?.startsWith('residential')
-                              ? `Residential · ${enquiry.formType.replace('residential-', '').toUpperCase()}`
-                              : `Commercial · ${enquiry.formType?.replace('commercial-', '').toUpperCase()}`
-                        }
+                        {formatFormTypeLabel(enquiry.formType)}
                       </span>
                       <span className="text-[11px] text-white/40 flex items-center gap-1 shrink-0">
                         <Calendar className="w-3 h-3 text-white/30" />
@@ -475,24 +499,9 @@ const AdminDashboard = () => {
                     <td className="px-5 py-3.5 whitespace-nowrap">
                       <span
                         className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold"
-                        style={
-                          enquiry.formType === 'hero'
-                            ? { background: `${GREEN}18`, color: GREEN, border: `1px solid ${GREEN}35` }
-                            : enquiry.formType === 'contact'
-                              ? { background: 'rgba(96,165,250,0.12)', color: '#60a5fa', border: '1px solid rgba(96,165,250,0.25)' }
-                              : enquiry.formType?.startsWith('residential')
-                                ? { background: 'rgba(167,139,250,0.15)', color: '#a78bfa', border: '1px solid rgba(167,139,250,0.3)' }
-                                : { background: 'rgba(52,211,153,0.12)', color: '#34d399', border: '1px solid rgba(52,211,153,0.3)' }
-                        }
+                        style={getFormTypeBadgeStyle(enquiry.formType)}
                       >
-                        {enquiry.formType === 'hero'
-                          ? 'Hero Form'
-                          : enquiry.formType === 'contact'
-                            ? 'Contact Us'
-                            : enquiry.formType?.startsWith('residential')
-                              ? `Residential · ${enquiry.formType.replace('residential-', '').toUpperCase()}`
-                              : `Commercial · ${enquiry.formType?.replace('commercial-', '').toUpperCase()}`
-                        }
+                        {formatFormTypeLabel(enquiry.formType)}
                       </span>
                     </td>
                     <td className="px-5 py-3.5 whitespace-nowrap font-semibold text-white">
@@ -596,24 +605,9 @@ const AdminDashboard = () => {
                 <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
                   <span
                     className="inline-flex px-2.5 py-0.5 rounded-full text-xs font-bold"
-                    style={
-                      selectedEnquiry.formType === 'hero'
-                        ? { background: `${GREEN}18`, color: GREEN_DARK, border: `1px solid ${GREEN}35` }
-                        : selectedEnquiry.formType === 'contact'
-                          ? { background: 'rgba(37,99,235,0.1)', color: '#2563eb', border: '1px solid rgba(37,99,235,0.25)' }
-                          : selectedEnquiry.formType?.startsWith('residential')
-                            ? { background: 'rgba(124,58,237,0.1)', color: '#7c3aed', border: '1px solid rgba(124,58,237,0.25)' }
-                            : { background: 'rgba(5,150,105,0.1)', color: '#059669', border: '1px solid rgba(5,150,105,0.25)' }
-                    }
+                    style={getFormTypeBadgeStyle(selectedEnquiry.formType, true)}
                   >
-                    {selectedEnquiry.formType === 'hero'
-                      ? 'Hero Form'
-                      : selectedEnquiry.formType === 'contact'
-                        ? 'Contact Form'
-                        : selectedEnquiry.formType?.startsWith('residential')
-                          ? `Residential · ${selectedEnquiry.formType.replace('residential-', '').toUpperCase()}`
-                          : `Commercial · ${selectedEnquiry.formType?.replace('commercial-', '').toUpperCase()}`
-                    }
+                    {formatFormTypeLabel(selectedEnquiry.formType)}
                   </span>
                   <span className="text-black/40 text-xs flex items-center gap-1">
                     <Calendar className="w-3.5 h-3.5" />

@@ -1,6 +1,12 @@
 import crypto from 'crypto';
 import Review from '../models/Review.js';
 import { realAussieSmartEnergyReviews } from '../scripts/seedReviews.js';
+import {
+    isGooglePlacesRateLimited,
+    isGoogleSyncFresh,
+    recordGoogleSyncSuccess,
+    triggerRateLimitCooldown,
+} from '../services/googleReviewSyncService.js';
 
 // In-memory cache to prevent exceeding Google Places API rate limits and quotas
 let reviewsCache = {
@@ -103,11 +109,26 @@ async function fetchPlacesApiNew(placeId, apiKey) {
     });
     clearTimeout(timeoutId);
 
+    if (res.status === 429) {
+        await triggerRateLimitCooldown('controller places details HTTP 429');
+        const rateErr = new Error('Google Places API returned status 429');
+        rateErr.status = 429;
+        rateErr.isRateLimit = true;
+        throw rateErr;
+    }
+
     if (!res.ok) {
         return null;
     }
 
     const data = await res.json();
+    if (data?.status === 'OVER_QUERY_LIMIT' || data?.error?.status === 'RESOURCE_EXHAUSTED') {
+        await triggerRateLimitCooldown('controller places details OVER_QUERY_LIMIT');
+        const rateErr = new Error('Google Places API quota limit reached');
+        rateErr.status = 429;
+        rateErr.isRateLimit = true;
+        throw rateErr;
+    }
     const liveReviews = Array.isArray(data.reviews) && data.reviews.length > 0
         ? data.reviews.map((r) => {
             const authorName = r.authorAttribution?.displayName || 'Verified Customer';
@@ -172,7 +193,22 @@ async function fetchPlacesApiLegacy(placeId, apiKey) {
     });
     clearTimeout(timeoutId);
 
+    if (res.status === 429) {
+        await triggerRateLimitCooldown('controller legacy places HTTP 429');
+        const rateErr = new Error('Google Places Legacy API returned status 429');
+        rateErr.status = 429;
+        rateErr.isRateLimit = true;
+        throw rateErr;
+    }
+
     const data = await res.json();
+    if (data.status === 'OVER_QUERY_LIMIT') {
+        await triggerRateLimitCooldown('controller legacy OVER_QUERY_LIMIT');
+        const rateErr = new Error('Google Places Legacy API OVER_QUERY_LIMIT');
+        rateErr.status = 429;
+        rateErr.isRateLimit = true;
+        throw rateErr;
+    }
     if (data.status !== 'OK') {
         return null;
     }
@@ -320,6 +356,7 @@ async function upsertGoogleReviewsToDb(googleReviewsList, placeId) {
             existing.reviewLink = item.authorUrl || DEFAULT_GOOGLE_MAPS_URL;
             existing.platform = 'google';
             existing.source = 'google';
+            existing.lastSyncedAt = new Date();
             await existing.save();
             savedReviews.push(formatDbReview(existing.toObject()));
         } else {
@@ -337,6 +374,7 @@ async function upsertGoogleReviewsToDb(googleReviewsList, placeId) {
                 reviewLink: item.authorUrl || DEFAULT_GOOGLE_MAPS_URL,
                 platform: 'google',
                 source: 'google',
+                lastSyncedAt: new Date(),
                 isGoogleFeatured: false,
                 isFeatured: true,
                 isVerified: true,
@@ -367,22 +405,32 @@ export const getGoogleReviews = async (req, res) => {
         const now = Date.now();
         let placeData = null;
 
-        // 2. Fetch live Google Places API only if forceRefresh or cache expired
-        const shouldCallGoogleApi = Boolean(apiKey && (forceRefresh || !reviewsCache.data || (now - reviewsCache.lastFetched > reviewsCache.ttl)));
+        // 2. Fetch live Google Places API only if NOT rate-limited, AND (forceRefresh or DB & in-memory cache expired)
+        const rateLimited = await isGooglePlacesRateLimited();
+        const dbCacheFresh = !forceRefresh && dbGoogleReviews.length >= 5 && (await isGoogleSyncFresh());
+        const shouldCallGoogleApi = Boolean(
+            apiKey &&
+            !rateLimited &&
+            !dbCacheFresh &&
+            (forceRefresh || !reviewsCache.data || (now - reviewsCache.lastFetched > reviewsCache.ttl))
+        );
 
         if (shouldCallGoogleApi) {
             try {
                 placeData = await fetchPlacesApiNew(placeId, apiKey);
             } catch (newApiErr) {
-                console.log('[GoogleReviews] Places API (New) failed, trying legacy:', newApiErr.message);
-                try {
-                    placeData = await fetchPlacesApiLegacy(placeId, apiKey);
-                } catch (legacyErr) {
-                    console.error('[GoogleReviews] Both Google Places API attempts failed:', legacyErr.message);
+                console.log('[GoogleReviews] Places API (New) failed:', newApiErr.message);
+                if (!newApiErr.isRateLimit && newApiErr.status !== 429) {
+                    try {
+                        placeData = await fetchPlacesApiLegacy(placeId, apiKey);
+                    } catch (legacyErr) {
+                        console.error('[GoogleReviews] Legacy Google Places API failed:', legacyErr.message);
+                    }
                 }
             }
 
             if (placeData) {
+                await recordGoogleSyncSuccess(placeId);
                 reviewsCache = {
                     data: {
                         businessName: AUSSIE_SMART_ENERGY_NAME,
@@ -464,16 +512,21 @@ export const syncGoogleReviews = async (req, res) => {
         }
 
         let placeData = null;
-        if (placeId) {
+        if (placeId && !(await isGooglePlacesRateLimited())) {
             try {
                 placeData = await fetchPlacesApiNew(placeId, apiKey);
             } catch (newErr) {
-                console.log('[GoogleReviews Sync] New API failed, trying legacy:', newErr.message);
-                try {
-                    placeData = await fetchPlacesApiLegacy(placeId, apiKey);
-                } catch (legacyErr) {
-                    console.error('[GoogleReviews Sync] Legacy also failed:', legacyErr.message);
+                console.log('[GoogleReviews Sync] New API failed:', newErr.message);
+                if (!newErr.isRateLimit && newErr.status !== 429) {
+                    try {
+                        placeData = await fetchPlacesApiLegacy(placeId, apiKey);
+                    } catch (legacyErr) {
+                        console.error('[GoogleReviews Sync] Legacy also failed:', legacyErr.message);
+                    }
                 }
+            }
+            if (placeData) {
+                await recordGoogleSyncSuccess(placeId);
             }
         }
 

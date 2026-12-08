@@ -80,6 +80,23 @@ export const ANZWorldlineLogo = ({ className = "h-6 w-auto" }) => (
   </svg>
 );
 
+export const getPaymentProductName = (pid) => {
+  const num = Number(pid);
+  const map = {
+    1: 'Visa',
+    2: 'American Express',
+    3: 'Mastercard',
+    56: 'UnionPay',
+    125: 'JCB',
+    128: 'Discover',
+    132: 'Diners Club',
+    260: 'eftpos',
+    302: 'Apple Pay',
+    320: 'Google Pay',
+  };
+  return map[num] || '';
+};
+
 export const SupportedPaymentLogos = () => (
   <div className="flex items-center gap-2 flex-wrap">
     <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 shadow-xs hover:border-slate-300 transition-colors" title="Visa">
@@ -101,6 +118,9 @@ export const SupportedPaymentLogos = () => (
     <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 shadow-xs hover:border-slate-300 transition-colors" title="Apple Pay">
       <ApplePayLogo className="h-5 w-8 object-contain" />
       <span className="text-[11px] font-bold text-slate-700">Apple Pay</span>
+    </div>
+    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 shadow-xs hover:border-slate-300 transition-colors" title="eftpos, UnionPay, Diners Club & Discover">
+      <span className="text-[11px] font-bold text-slate-600">eftpos · UnionPay · Diners · Discover</span>
     </div>
   </div>
 );

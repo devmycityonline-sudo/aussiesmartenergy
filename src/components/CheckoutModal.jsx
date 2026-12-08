@@ -1,8 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, User, Mail, Phone, MapPin, ShieldCheck, Loader2, ArrowRight, CreditCard, Lock } from 'lucide-react';
+import { X, User, Mail, Phone, MapPin, ShieldCheck, Loader2, ArrowRight, CreditCard, Lock, ExternalLink, Clock } from 'lucide-react';
 import api from '../utils/api';
 import { SupportedPaymentLogos, ANZWorldlineLogo } from './PaymentLogos';
+import InAppBrowserWarning from './InAppBrowserWarning';
+import {
+  generateIdempotencyKey,
+  savePendingPaymentSession,
+  getPendingPaymentSession,
+  clearPendingPaymentSession,
+  detectInAppBrowser,
+  navigateToHostedCheckout,
+} from '../utils/paymentSession';
 
 const Field = ({ id, label, icon: Icon, type = 'text', placeholder, required, value, onChange, error, maxLength }) => (
   <div className="flex flex-col gap-1">
@@ -42,21 +52,35 @@ const CheckoutModal = ({
   const empty = { firstName: '', lastName: '', email: '', phone: '', address: '' };
   const [form, setForm] = useState(empty);
   const [errors, setErrors] = useState({});
-  const [status, setStatus] = useState('idle'); // idle | loading | error
+  const [status, setStatus] = useState('idle'); // idle | loading | redirecting | error
   const [serverMsg, setServerMsg] = useState('');
+  const [activeSession, setActiveSession] = useState(null);
+  const [pendingBanner, setPendingBanner] = useState(null);
+  const [inAppInfo] = useState(() => detectInAppBrowser());
+  const isSubmittingRef = useRef(false);
+  const idempotencyKeyRef = useRef(generateIdempotencyKey());
 
   useEffect(() => {
     if (isOpen) {
+      const existingPending = getPendingPaymentSession();
+      const targetAmount = Number(packageDetails.price || 2499);
+      const matchingPending = existingPending && Number(existingPending.amount) === targetAmount ? existingPending : null;
       setForm(empty);
       setErrors({});
       setStatus('idle');
       setServerMsg('');
+      setActiveSession(null);
+      setPendingBanner(existingPending);
+      isSubmittingRef.current = false;
+      idempotencyKeyRef.current = matchingPending?.idempotencyKey || generateIdempotencyKey();
     }
-  }, [isOpen]);
+  }, [isOpen, packageDetails.price]);
 
   useEffect(() => {
     const handlePageReset = () => {
-      setStatus('idle');
+      isSubmittingRef.current = false;
+      setStatus((prev) => (prev === 'loading' || prev === 'redirecting' ? 'idle' : prev));
+      setPendingBanner(getPendingPaymentSession());
     };
     window.addEventListener('pageshow', handlePageReset);
     window.addEventListener('popstate', handlePageReset);
@@ -134,12 +158,15 @@ const CheckoutModal = ({
 
   const handlePaymentSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
+
     const errs = validate();
     if (Object.keys(errs).length) {
       setErrors(errs);
       return;
     }
 
+    isSubmittingRef.current = true;
     setStatus('loading');
     setServerMsg('');
 
@@ -149,23 +176,65 @@ const CheckoutModal = ({
         amount: packageDetails.price || 2499,
         currency: packageDetails.currency || 'AUD',
         packageDetails,
+        idempotencyKey: idempotencyKeyRef.current,
       });
 
-      if (response.data && response.data.success && response.data.data.redirectUrl) {
-        // Redirect customer to ANZ Worldline Hosted Checkout
-        window.location.href = response.data.data.redirectUrl;
-        setTimeout(() => {
-          setStatus('idle');
-        }, 5000);
+      const respData = response.data?.data;
+      if (response.data && response.data.success && respData?.redirectUrl) {
+        const sessionInfo = {
+          paymentId: respData.paymentId,
+          orderId: respData.orderId,
+          amount: respData.amount ?? (packageDetails.price || 2499),
+          currency: respData.currency || packageDetails.currency || 'AUD',
+          title: packageDetails.title,
+          redirectUrl: respData.redirectUrl,
+          idempotencyKey: idempotencyKeyRef.current,
+        };
+        savePendingPaymentSession(sessionInfo);
+        setActiveSession(sessionInfo);
+        setPendingBanner(sessionInfo);
+        setStatus('redirecting');
+
+        // Top-level redirect to ANZ Worldline Hosted Checkout (desktop, iOS & Android safe)
+        navigateToHostedCheckout(respData.redirectUrl);
       } else {
+        isSubmittingRef.current = false;
         setStatus('error');
         setServerMsg('Failed to initialize ANZ Worldline Hosted Checkout session.');
       }
     } catch (err) {
       console.error('Checkout error:', err);
+      isSubmittingRef.current = false;
+      const errData = err?.response?.data;
+      if (errData?.alreadyPaid && errData?.data?.paymentId) {
+        clearPendingPaymentSession(errData.data.paymentId);
+        window.location.assign(`/payment/result?paymentId=${encodeURIComponent(errData.data.paymentId)}`);
+        return;
+      }
+      if (errData?.inProgress && errData?.data?.paymentId) {
+        savePendingPaymentSession({
+          paymentId: errData.data.paymentId,
+          orderId: errData.data.orderId,
+          amount: packageDetails.price || 2499,
+          currency: packageDetails.currency || 'AUD',
+          title: packageDetails.title,
+        });
+        setPendingBanner(getPendingPaymentSession());
+      }
       setStatus('error');
-      setServerMsg(err?.response?.data?.message || 'Payment initiation failed. Please try again.');
+      if (!err.response) {
+        setServerMsg('Unable to reach the payment server. Please check your connection and try again.');
+      } else {
+        setServerMsg(errData?.message || 'Payment initiation failed. Please try again.');
+      }
     }
+  };
+
+  const isBusy = status === 'loading' || status === 'redirecting';
+
+  const handleSafeClose = () => {
+    if (isBusy) return;
+    onClose();
   };
 
   return (
@@ -178,7 +247,7 @@ const CheckoutModal = ({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.25 }}
           style={{ backdropFilter: 'blur(8px)', background: 'rgba(10,20,50,0.65)' }}
-          onClick={onClose}
+          onClick={handleSafeClose}
         >
           <motion.div
             className="relative w-full max-w-lg bg-white rounded-3xl shadow-2xl overflow-hidden border border-slate-100"
@@ -200,8 +269,9 @@ const CheckoutModal = ({
               </p>
 
               <button
-                onClick={onClose}
-                className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 hover:bg-white/25 flex items-center justify-center text-white transition-colors"
+                onClick={handleSafeClose}
+                disabled={isBusy}
+                className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 hover:bg-white/25 flex items-center justify-center text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 aria-label="Close"
               >
                 <X className="w-4 h-4" />
@@ -221,8 +291,83 @@ const CheckoutModal = ({
               </div>
             </div>
 
-            {/* Form */}
+            {/* Processing & Redirecting Screen */}
+            {status === 'redirecting' && activeSession ? (
+              <div className="p-6 sm:p-8 text-center space-y-5">
+                <div className="w-16 h-16 rounded-full bg-blue-50 border border-blue-200 flex items-center justify-center mx-auto">
+                  <Loader2 className="w-8 h-8 text-[#006ab7] animate-spin" />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="text-lg font-extrabold text-[#003b73]">
+                    Redirecting to ANZ Worldline Checkout
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed max-w-sm mx-auto">
+                    Please wait while we securely transfer you to ANZ Worldline Solutions for payment and bank 3-D Secure verification. <strong>Do not refresh or submit payment again.</strong> Save or screenshot your Order Reference below in case your banking app opens in another tab.
+                  </p>
+                </div>
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Order Reference</span>
+                    <span className="font-mono font-bold text-slate-800">{activeSession.orderId}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Amount</span>
+                    <span className="font-bold text-[#003b73]">
+                      ${Number(activeSession.amount).toLocaleString('en-AU', { minimumFractionDigits: 2 })} {activeSession.currency}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-2.5">
+                  <a
+                    href={activeSession.redirectUrl}
+                    className="w-full py-3 px-4 rounded-xl bg-[#003b73] hover:bg-[#002850] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <span>Click here if not redirected automatically</span>
+                    <ExternalLink className="w-4 h-4" />
+                  </a>
+                  <Link
+                    to={`/payment/result?paymentId=${encodeURIComponent(activeSession.paymentId || activeSession.orderId)}`}
+                    onClick={onClose}
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition-colors"
+                  >
+                    Already completed 3DS or got stuck? Check Payment Status
+                  </Link>
+                </div>
+              </div>
+            ) : (
+            /* Form */
             <form onSubmit={handlePaymentSubmit} className="p-4 sm:p-6 space-y-4 max-h-[75vh] sm:max-h-[80vh] overflow-y-auto" noValidate>
+              <InAppBrowserWarning inAppInfo={inAppInfo} compact />
+
+              {pendingBanner && (
+                <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs space-y-2">
+                  <div className="flex items-start gap-2">
+                    <Clock className="w-4 h-4 text-[#006ab7] shrink-0 mt-0.5" />
+                    <div className="flex-1">
+                      <strong>Recent checkout session found ({pendingBanner.orderId})</strong>
+                      <p className="text-[11px] text-blue-800/90 mt-0.5">
+                        If you closed your browser or got stuck during bank verification, check your existing payment status before paying again.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pl-6">
+                    <Link
+                      to={`/payment/result?paymentId=${encodeURIComponent(pendingBanner.paymentId || pendingBanner.orderId)}`}
+                      onClick={onClose}
+                      className="px-3 py-1.5 rounded-lg bg-[#003b73] text-white font-bold text-[11px] hover:bg-[#002850] transition-colors"
+                    >
+                      Check Status
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => { clearPendingPaymentSession(); setPendingBanner(null); }}
+                      className="px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-blue-800 font-semibold text-[11px] hover:bg-blue-100 transition-colors cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Field id="firstName" label="First Name" icon={User} placeholder="John" required value={form.firstName} onChange={handleChange('firstName')} error={errors.firstName} />
                 <Field id="lastName" label="Last Name" icon={User} placeholder="Smith" required value={form.lastName} onChange={handleChange('lastName')} error={errors.lastName} />
@@ -277,6 +422,7 @@ const CheckoutModal = ({
                 <span>No raw card details stored locally</span>
               </div>
             </form>
+            )}
           </motion.div>
         </motion.div>
       )}

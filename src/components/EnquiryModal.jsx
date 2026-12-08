@@ -151,12 +151,14 @@ const EnquiryModal = ({
     if (Object.keys(errs).length) { setErrors(errs); return; }
 
     setStatus('loading');
+    setServerMsg('');
     try {
       await api.post('/enquiries', { ...form, formType, source: 'website' });
       setStatus('success');
     } catch (err) {
       setStatus('error');
-      setServerMsg(err?.response?.data?.message || 'Something went wrong. Please try again.');
+      const firstValidationMsg = err?.response?.data?.errors?.[0]?.msg;
+      setServerMsg(firstValidationMsg || err?.response?.data?.message || 'Something went wrong. Please try again.');
     }
   };
 
@@ -177,7 +179,7 @@ const EnquiryModal = ({
         >
           {/* Modal card */}
           <motion.div
-            className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl overflow-hidden"
+            className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] sm:max-h-[92vh]"
             initial={{ scale: 0.88, opacity: 0, y: 40 }}
             animate={{ scale: 1, opacity: 1, y: 0 }}
             exit={{ scale: 0.88, opacity: 0, y: 24 }}
@@ -186,7 +188,7 @@ const EnquiryModal = ({
           >
             {/* ── Header ── */}
             <div
-              className="relative px-6 pt-6 pb-5 text-white overflow-hidden"
+              className="relative px-6 pt-5 pb-4 text-white overflow-hidden shrink-0"
               style={{ background: `linear-gradient(135deg, ${accentColor}ee 0%, ${accentColor}bb 100%)` }}
             >
               {/* Decorative circles */}
@@ -212,7 +214,7 @@ const EnquiryModal = ({
             </div>
 
             {/* ── Body ── */}
-            <div className="px-4 sm:px-6 py-4 sm:py-5 max-h-[75vh] sm:max-h-[80vh] overflow-y-auto">
+            <div className="px-4 sm:px-6 py-4 sm:py-5 flex-1 min-h-0 overflow-y-auto">
               <AnimatePresence mode="wait">
 
                 {/* SUCCESS state */}

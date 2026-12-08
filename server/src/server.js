@@ -4,7 +4,12 @@ import dotenv from 'dotenv';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import connectDB from './config/db.js';
+import connectDB, {
+    requireDatabaseReady,
+    assertLocalEnvironmentIsolation,
+    assertProductionSecurityConfig,
+} from './config/db.js';
+import { sanitizeNoSqlInput } from './middleware/security.js';
 import enquiryRoutes from './routes/enquiryRoutes.js';
 import projectRoutes from './routes/projectRoutes.js';
 import reviewRoutes from './routes/reviewRoutes.js';
@@ -19,6 +24,7 @@ import { getDynamicSitemap, getDynamicRobots } from './controllers/seoController
 import { resolveSeoForPath, injectSeoIntoHtml } from './utils/seoPrerender.js';
 import errorHandler, { notFound } from './middleware/errorHandler.js';
 import { startGoogleReviewsBackgroundSync } from './services/googleReviewSyncService.js';
+import { startPaymentReconciliationJob } from './services/paymentReconciliationService.js';
 import fs from 'fs';
 import path from 'path';
 import { getUploadsDir } from './config/cloudinary.js';
@@ -31,33 +37,59 @@ dotenv.config();
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Respect X-Forwarded-For behind Render/reverse proxies for accurate rate limiting
+app.set('trust proxy', 1);
+
 app.use(helmet({
     contentSecurityPolicy: false,
 }));
 const allowedOrigins = [
-    'http://localhost:5173',
-    'http://localhost:5174',
-    'http://localhost:5175',
+    ...(process.env.NODE_ENV !== 'production'
+        ? [
+            'http://localhost:5173',
+            'http://localhost:5174',
+            'http://localhost:5175',
+            'http://192.168.1.11:5176',
+        ]
+        : []),
     'https://aussiesmartenergy.vercel.app',
     'https://aussiesmartenergy.onrender.com',
     'https://www.aussiesmartenergy.com.au',
     'https://aussiesmartenergy.com.au',
-    'http://192.168.1.11:5176',
     process.env.FRONTEND_URL,
 ].filter(Boolean);
 
 app.use(cors({
     origin: (origin, callback) => {
-        // Allow requests with no origin (mobile apps, Postman, curl)
-        if (!origin) return callback(null, true);
+        // Allow requests with no Origin or 'null' origin (mobile WebViews, 3DS redirects, server-to-server webhooks, curl)
+        if (!origin || origin === 'null') return callback(null, true);
         if (allowedOrigins.includes(origin)) return callback(null, true);
-        return callback(null, true);
+        if (
+            process.env.NODE_ENV !== 'production' &&
+            /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+        ) {
+            return callback(null, true);
+        }
+        if (/^https:\/\/[a-z0-9-]+--?aussiesmartenergy[a-z0-9-]*\.vercel\.app$/i.test(origin)) return callback(null, true);
+        return callback(new Error(`CORS origin not allowed: ${origin}`));
     },
     credentials: true,
 }));
 app.use(morgan('dev'));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// Preserve exact raw bytes for ANZ Worldline webhook HMAC-SHA256 verification before JSON parsing
+app.use(
+    '/api/payments/webhook',
+    express.raw({ type: '*/*', limit: '100kb' }),
+    (req, _res, next) => {
+        if (Buffer.isBuffer(req.body)) {
+            req.rawBody = req.body;
+        }
+        next();
+    }
+);
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: true, limit: '100kb', parameterLimit: 100 }));
+app.use(sanitizeNoSqlInput);
 
 // Dynamic Technical SEO Routes (served before static files so search engines receive live XML/TXT)
 app.get('/sitemap.xml', getDynamicSitemap);
@@ -79,6 +111,7 @@ app.get('/google:hash.html', (req, res) => {
 
 // Mount lightweight health endpoints before application routes and error handlers.
 app.use('/health', healthRoutes);
+app.use('/api/health', healthRoutes);
 app.use('/api/seo', seoRoutes);
 app.use('/api/enquiries', enquiryRoutes);
 app.use('/api/projects', projectRoutes);
@@ -88,7 +121,7 @@ app.use('/api/banners', bannerRoutes);
 app.use('/api/headline', headlineRoutes);
 app.use('/api/headlines', headlineRoutes);
 app.use('/api/admin', adminRoutes);
-app.use('/api/payments', paymentRoutes);
+app.use('/api/payments', requireDatabaseReady, paymentRoutes);
 
 app.use('/login/admin', (req, res) => {
     res.json({ success: true, message: 'Use the admin login endpoint at /api/admin/login' });
@@ -170,16 +203,39 @@ if (fs.existsSync(clientDistDir)) {
 app.use(notFound);
 app.use(errorHandler);
 
-import { verifyAnzWorldlineConfig } from './services/anzWorldlineService.js';
+import { assertValidAnzStartupConfig } from './services/anzWorldlineService.js';
+import { logEnquiryNotificationStartupStatus } from './services/enquiryNotificationService.js';
+
+// Fail fast in local development if production DB (`aussieDB`) or live ANZ credentials/endpoint are active
+try {
+    const isolation = assertLocalEnvironmentIsolation();
+    if (isolation.enforced) {
+        console.log(
+            `🛡️ [Local Isolation Verified] Database: ${isolation.databaseName} | Mode: ${isolation.paymentMode} | ANZ Host: ${isolation.anzHost}`
+        );
+    }
+    assertProductionSecurityConfig();
+    assertValidAnzStartupConfig();
+    logEnquiryNotificationStartupStatus();
+} catch (startupErr) {
+    console.error(`❌ ${startupErr.message}`);
+    process.exit(1);
+}
 
 // Start accepting HTTP traffic immediately so liveness checks work during startup.
 app.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);
-    verifyAnzWorldlineConfig();
 });
 
-// Connect to MongoDB after the server starts; readiness reports unavailable until connected.
-connectDB().then(() => {
-    startGoogleReviewsBackgroundSync();
+// Connect to MongoDB after HTTP starts; background jobs start only once DB is ready.
+let backgroundJobsStarted = false;
+connectDB({
+    autoRetry: true,
+    onConnected: () => {
+        if (backgroundJobsStarted) return;
+        backgroundJobsStarted = true;
+        startGoogleReviewsBackgroundSync();
+        startPaymentReconciliationJob();
+    },
 });
 
