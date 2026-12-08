@@ -61,3 +61,6 @@ Desktop.ini
 # ─── Misc ──────────────────────────────────────────────────────────
 *.tsbuildinfo
 .cache/
+database_export.json
+database_exports/
+database_seed.json
