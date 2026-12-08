@@ -40,9 +40,11 @@ const PORT = process.env.PORT || 5000;
 // Respect X-Forwarded-For behind Render/reverse proxies for accurate rate limiting
 app.set('trust proxy', 1);
 
-app.use(helmet({
-    contentSecurityPolicy: false,
-}));
+const configuredFrontendOrigins = String(process.env.FRONTEND_URL || '')
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
 const allowedOrigins = [
     ...(process.env.NODE_ENV !== 'production'
         ? [
@@ -56,10 +58,10 @@ const allowedOrigins = [
     'https://aussiesmartenergy.onrender.com',
     'https://www.aussiesmartenergy.com.au',
     'https://aussiesmartenergy.com.au',
-    process.env.FRONTEND_URL,
+    ...configuredFrontendOrigins,
 ].filter(Boolean);
 
-app.use(cors({
+const corsOptions = {
     origin: (origin, callback) => {
         // Allow requests with no Origin or 'null' origin (mobile WebViews, 3DS redirects, server-to-server webhooks, curl)
         if (!origin || origin === 'null') return callback(null, true);
@@ -70,10 +72,28 @@ app.use(cors({
         ) {
             return callback(null, true);
         }
-        if (/^https:\/\/[a-z0-9-]+--?aussiesmartenergy[a-z0-9-]*\.vercel\.app$/i.test(origin)) return callback(null, true);
-        return callback(new Error(`CORS origin not allowed: ${origin}`));
+        if (/^https:\/\/[a-z0-9-]+--?aussiesmartenergy[a-z0-9-]*\.vercel\.app$/i.test(origin)) {
+            return callback(null, true);
+        }
+        return callback(null, false);
     },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'Accept',
+        'X-Requested-With',
+        'Idempotency-Key',
+        'X-Idempotency-Key',
+    ],
     credentials: true,
+    optionsSuccessStatus: 204,
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
+app.use(helmet({
+    contentSecurityPolicy: false,
 }));
 app.use(morgan('dev'));
 // Preserve exact raw bytes for ANZ Worldline webhook HMAC-SHA256 verification before JSON parsing

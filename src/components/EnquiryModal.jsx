@@ -11,19 +11,29 @@
  *     accentColor="#1a7a44"             // optional hex for the header gradient
  *   />
  */
-
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, User, Mail, Phone, MapPin, MessageSquare, CheckCircle, AlertCircle, Loader2, ArrowRight } from 'lucide-react';
 import api from '../utils/api';
+
+const EMPTY_FORM = {
+  firstName: '',
+  lastName: '',
+  email: '',
+  phone: '',
+  address: '',
+  message: '',
+  consent: false,
+};
 
 /* ─────────────────────────────────────────────────────────
    Field is defined OUTSIDE EnquiryModal so React never
    recreates the component function on re-renders —
    keeping keyboard focus stable while the user types.
 ───────────────────────────────────────────────────────── */
-const Field = ({ id, label, icon: Icon, type = 'text', placeholder, required, textarea, value, onChange, error, accentColor, maxLength }) => (
-  <div className="flex flex-col gap-1">
+const Field = ({ id, fieldKey, label, icon: Icon, type = 'text', placeholder, required, textarea, value, onChange, error, accentColor, maxLength }) => (
+  <div className="flex flex-col gap-1" data-field={fieldKey}>
     <label htmlFor={id} className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
       <Icon className="w-3.5 h-3.5" style={{ color: accentColor }} />
       {label}{required && <span className="text-rose-500">*</span>}
@@ -31,11 +41,11 @@ const Field = ({ id, label, icon: Icon, type = 'text', placeholder, required, te
     {textarea ? (
       <textarea
         id={id}
-        rows={3}
+        rows={2}
         placeholder={placeholder}
         value={value}
         onChange={onChange}
-        className={`w-full px-3 py-2 rounded-xl border text-sm text-slate-800 placeholder:text-slate-400 outline-none transition-all resize-none
+        className={`w-full px-3 py-2 rounded-xl border text-sm text-slate-800 placeholder:text-slate-400 outline-none transition-all resize-none min-h-[60px]
           focus:ring-2 focus:border-transparent
           ${error ? 'border-rose-400 bg-rose-50 focus:ring-rose-300' : 'border-slate-200 bg-slate-50 focus:bg-white'}`}
         style={{ '--accent': accentColor }}
@@ -60,7 +70,7 @@ const Field = ({ id, label, icon: Icon, type = 'text', placeholder, required, te
         animate={{ opacity: 1, y: 0 }}
         className="text-[11px] text-rose-500 font-medium flex items-center gap-1 mt-0.5"
       >
-        <AlertCircle className="w-3 h-3" />{error}
+        <AlertCircle className="w-3 h-3 shrink-0" />{error}
       </motion.p>
     )}
   </div>
@@ -74,22 +84,32 @@ const EnquiryModal = ({
   subtitle = 'Fill in your details and our team will get back to you shortly.',
   accentColor = '#1a7a44',
 }) => {
-  const empty = { firstName: '', lastName: '', email: '', phone: '', address: '', message: '', consent: false };
-  const [form, setForm]       = useState(empty);
-  const [errors, setErrors]   = useState({});
-  const [status, setStatus]   = useState('idle'); // idle | loading | success | error
+  const uid = useId();
+  const formRef = useRef(null);
+  const [form, setForm]         = useState(EMPTY_FORM);
+  const [errors, setErrors]     = useState({});
+  const [status, setStatus]     = useState('idle'); // idle | loading | success | error
   const [serverMsg, setServerMsg] = useState('');
 
   /* Reset form when modal opens */
   useEffect(() => {
-    if (isOpen) { setForm(empty); setErrors({}); setStatus('idle'); setServerMsg(''); }
+    if (isOpen) { setForm(EMPTY_FORM); setErrors({}); setStatus('idle'); setServerMsg(''); }
   }, [isOpen]);
 
-  /* Lock body scroll while open */
+  /* Lock body scroll & close on Escape while open */
   useEffect(() => {
     document.body.style.overflow = isOpen ? 'hidden' : '';
-    return () => { document.body.style.overflow = ''; };
-  }, [isOpen]);
+    if (!isOpen) return () => { document.body.style.overflow = ''; };
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, onClose]);
 
   /* ── Validation ── */
   const validate = () => {
@@ -148,7 +168,15 @@ const EnquiryModal = ({
   const handleSubmit = async (e) => {
     e.preventDefault();
     const errs = validate();
-    if (Object.keys(errs).length) { setErrors(errs); return; }
+    if (Object.keys(errs).length) {
+      setErrors(errs);
+      const firstKey = Object.keys(errs)[0];
+      const target = formRef.current?.querySelector(`[data-field="${firstKey}"]`);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const focusable = target?.querySelector('input, textarea');
+      focusable?.focus({ preventScroll: true });
+      return;
+    }
 
     setStatus('loading');
     setServerMsg('');
@@ -162,14 +190,12 @@ const EnquiryModal = ({
     }
   };
 
-
-
-  return (
+  const modalContent = (
     <AnimatePresence>
       {isOpen && (
         /* Backdrop */
         <motion.div
-          className="fixed inset-0 z-[1000] flex items-center justify-center p-4"
+          className="fixed inset-0 z-[1000] flex items-center justify-center p-3 sm:p-4"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -179,6 +205,9 @@ const EnquiryModal = ({
         >
           {/* Modal card */}
           <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={`${uid}-title`}
             className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] sm:max-h-[92vh]"
             initial={{ scale: 0.88, opacity: 0, y: 40 }}
             animate={{ scale: 1, opacity: 1, y: 0 }}
@@ -188,22 +217,23 @@ const EnquiryModal = ({
           >
             {/* ── Header ── */}
             <div
-              className="relative px-6 pt-5 pb-4 text-white overflow-hidden shrink-0"
+              className="relative px-5 sm:px-6 pt-4 pb-3.5 text-white overflow-hidden shrink-0"
               style={{ background: `linear-gradient(135deg, ${accentColor}ee 0%, ${accentColor}bb 100%)` }}
             >
               {/* Decorative circles */}
               <div className="absolute -top-6 -right-6 w-28 h-28 rounded-full bg-white/10" />
               <div className="absolute -bottom-4 right-16 w-16 h-16 rounded-full bg-white/10" />
 
-              <div className="relative z-10">
-                <h2 className="text-xl font-extrabold leading-tight">{title}</h2>
-                <p className="text-white/80 text-xs mt-1 leading-relaxed">{subtitle}</p>
+              <div className="relative z-10 pr-8">
+                <h2 id={`${uid}-title`} className="text-lg sm:text-xl font-extrabold leading-tight">{title}</h2>
+                <p className="text-white/85 text-xs mt-1 leading-relaxed">{subtitle}</p>
               </div>
 
               {/* Close */}
               <motion.button
+                type="button"
                 onClick={onClose}
-                className="absolute top-3 right-3 z-20 w-7 h-7 rounded-full bg-white/20 hover:bg-white/35 flex items-center justify-center text-white transition-colors"
+                className="absolute top-3 right-3 z-20 w-7 h-7 rounded-full bg-white/20 hover:bg-white/35 flex items-center justify-center text-white transition-colors cursor-pointer"
                 whileHover={{ scale: 1.12, rotate: 90 }}
                 whileTap={{ scale: 0.9 }}
                 transition={{ duration: 0.18 }}
@@ -213,77 +243,79 @@ const EnquiryModal = ({
               </motion.button>
             </div>
 
-            {/* ── Body ── */}
-            <div className="px-4 sm:px-6 py-4 sm:py-5 flex-1 min-h-0 overflow-y-auto">
-              <AnimatePresence mode="wait">
+            {/* ── Body + Pinned Footer ── */}
+            <AnimatePresence mode="wait">
 
-                {/* SUCCESS state */}
-                {status === 'success' && (
+              {/* SUCCESS state */}
+              {status === 'success' && (
+                <motion.div
+                  key="success"
+                  initial={{ opacity: 0, scale: 0.85 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ type: 'spring', stiffness: 300, damping: 22 }}
+                  className="px-4 sm:px-6 py-8 flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col items-center gap-4 text-center"
+                >
                   <motion.div
-                    key="success"
-                    initial={{ opacity: 0, scale: 0.85 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ type: 'spring', stiffness: 300, damping: 22 }}
-                    className="flex flex-col items-center gap-4 py-8 text-center"
+                    initial={{ scale: 0 }}
+                    animate={{ scale: 1 }}
+                    transition={{ type: 'spring', stiffness: 400, damping: 18, delay: 0.1 }}
+                    className="w-16 h-16 rounded-full flex items-center justify-center"
+                    style={{ background: `${accentColor}18`, border: `2px solid ${accentColor}` }}
                   >
-                    <motion.div
-                      initial={{ scale: 0 }}
-                      animate={{ scale: 1 }}
-                      transition={{ type: 'spring', stiffness: 400, damping: 18, delay: 0.1 }}
-                      className="w-16 h-16 rounded-full flex items-center justify-center"
-                      style={{ background: `${accentColor}18`, border: `2px solid ${accentColor}` }}
-                    >
-                      <CheckCircle className="w-8 h-8" style={{ color: accentColor }} />
-                    </motion.div>
-                    <div>
-                      <h3 className="text-lg font-extrabold text-slate-800">Thank you!</h3>
-                      <p className="text-slate-500 text-sm mt-1 max-w-xs mx-auto">
-                        We've received your enquiry and our team will contact you shortly.
-                      </p>
-                    </div>
-                    <motion.button
-                      onClick={onClose}
-                      className="mt-2 px-6 py-2 rounded-full text-sm font-bold text-white"
-                      style={{ background: accentColor }}
-                      whileHover={{ scale: 1.05 }}
-                      whileTap={{ scale: 0.97 }}
-                    >
-                      Close
-                    </motion.button>
+                    <CheckCircle className="w-8 h-8" style={{ color: accentColor }} />
                   </motion.div>
-                )}
-
-                {/* FORM state */}
-                {status !== 'success' && (
-                  <motion.form
-                    key="form"
-                    onSubmit={handleSubmit}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    className="flex flex-col gap-3.5"
-                    noValidate
+                  <div>
+                    <h3 className="text-lg font-extrabold text-slate-800">Thank you!</h3>
+                    <p className="text-slate-500 text-sm mt-1 max-w-xs mx-auto">
+                      We've received your enquiry and our team will contact you shortly.
+                    </p>
+                  </div>
+                  <motion.button
+                    type="button"
+                    onClick={onClose}
+                    className="mt-2 px-6 py-2 rounded-full text-sm font-bold text-white cursor-pointer"
+                    style={{ background: accentColor }}
+                    whileHover={{ scale: 1.05 }}
+                    whileTap={{ scale: 0.97 }}
                   >
+                    Close
+                  </motion.button>
+                </motion.div>
+              )}
+
+              {/* FORM state */}
+              {status !== 'success' && (
+                <motion.form
+                  ref={formRef}
+                  key="form"
+                  onSubmit={handleSubmit}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  className="flex flex-col flex-1 min-h-0"
+                  noValidate
+                >
+                  <div className="px-4 sm:px-6 py-3.5 sm:py-4 flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col gap-3">
                     {/* Name row */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <Field id="firstName" label="First Name" icon={User}           placeholder="John"                  required accentColor={accentColor} value={form.firstName} onChange={handleChange('firstName')} error={errors.firstName} />
-                      <Field id="lastName"  label="Last Name"  icon={User}           placeholder="Smith"                 required accentColor={accentColor} value={form.lastName}  onChange={handleChange('lastName')}  error={errors.lastName} />
+                      <Field id={`${uid}-firstName`} fieldKey="firstName" label="First Name" icon={User} placeholder="John" required accentColor={accentColor} value={form.firstName} onChange={handleChange('firstName')} error={errors.firstName} />
+                      <Field id={`${uid}-lastName`}  fieldKey="lastName"  label="Last Name"  icon={User} placeholder="Smith" required accentColor={accentColor} value={form.lastName}  onChange={handleChange('lastName')}  error={errors.lastName} />
                     </div>
 
-                    <Field id="email"   label="Email Address" icon={Mail}   type="email" placeholder="john@example.com"    required accentColor={accentColor} value={form.email}   onChange={handleChange('email')}   error={errors.email} />
-                    <Field id="phone"   label="Phone Number"  icon={Phone}  type="tel"   placeholder="04XX XXX XXX"         required accentColor={accentColor} value={form.phone}   onChange={handleChange('phone')}   error={errors.phone} maxLength={10} />
-                    <Field id="address" label="Address"       icon={MapPin}              placeholder="Your suburb / postcode"         accentColor={accentColor} value={form.address} onChange={handleChange('address')} error={errors.address} />
-                    <Field id="message" label="Message"       icon={MessageSquare}       placeholder="Any additional details..." textarea accentColor={accentColor} value={form.message} onChange={handleChange('message')} error={errors.message} />
+                    <Field id={`${uid}-email`}   fieldKey="email"   label="Email Address" icon={Mail}   type="email" placeholder="john@example.com"         required accentColor={accentColor} value={form.email}   onChange={handleChange('email')}   error={errors.email} />
+                    <Field id={`${uid}-phone`}   fieldKey="phone"   label="Phone Number"  icon={Phone}  type="tel"   placeholder="04XX XXX XXX"              required accentColor={accentColor} value={form.phone}   onChange={handleChange('phone')}   error={errors.phone} maxLength={10} />
+                    <Field id={`${uid}-address`} fieldKey="address" label="Address"       icon={MapPin}              placeholder="Your suburb / postcode"             accentColor={accentColor} value={form.address} onChange={handleChange('address')} error={errors.address} />
+                    <Field id={`${uid}-message`} fieldKey="message" label="Message"       icon={MessageSquare}       placeholder="Any additional details..." textarea accentColor={accentColor} value={form.message} onChange={handleChange('message')} error={errors.message} />
 
                     {/* VEU Marketing Consent & Privacy Disclaimer */}
-                    <div className="flex flex-col gap-2 pt-1 pb-1">
+                    <div className="flex flex-col gap-2 pt-1 pb-1" data-field="consent">
                       <label
-                        htmlFor="consent"
+                        htmlFor={`${uid}-consent`}
                         className="flex items-start gap-2.5 cursor-pointer text-left select-none group"
                       >
                         <input
-                          id="consent"
+                          id={`${uid}-consent`}
                           type="checkbox"
                           checked={form.consent}
                           onChange={handleConsentChange}
@@ -309,12 +341,12 @@ const EnquiryModal = ({
                       )}
 
                       <p className="text-[11px] sm:text-xs leading-relaxed text-slate-500 pl-[26px]">
-                        You have the right to opt out of receiving marketing communications from us at any time and your personal information will be handled in accordance with Aussie Smart Energys' Privacy Policy available at{' '}
+                        You have the right to opt out of receiving marketing communications from us at any time and your personal information will be handled in accordance with Aussie Smart Energy's Privacy Policy available at{' '}
                         <a
                           href="https://www.aussiesmartenergy.com.au"
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="underline hover:text-slate-900 transition-colors font-medium break-all"
+                          className="underline hover:text-slate-900 transition-colors font-medium break-words"
                           style={{ color: accentColor }}
                           onClick={(e) => e.stopPropagation()}
                         >
@@ -322,7 +354,10 @@ const EnquiryModal = ({
                         </a>
                       </p>
                     </div>
+                  </div>
 
+                  {/* Pinned Footer — always visible without scrolling */}
+                  <div className="shrink-0 px-4 sm:px-6 py-3 sm:py-3.5 border-t border-slate-100 bg-slate-50/90 flex flex-col gap-2">
                     {/* Server error */}
                     {status === 'error' && (
                       <motion.div
@@ -331,7 +366,7 @@ const EnquiryModal = ({
                         className="flex items-center gap-2 bg-rose-50 border border-rose-200 text-rose-600 text-xs font-medium px-3 py-2 rounded-xl"
                       >
                         <AlertCircle className="w-4 h-4 flex-shrink-0" />
-                        {serverMsg}
+                        <span>{serverMsg}</span>
                       </motion.div>
                     )}
 
@@ -339,10 +374,10 @@ const EnquiryModal = ({
                     <motion.button
                       type="submit"
                       disabled={status === 'loading'}
-                      className="w-full flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-bold text-white transition-all relative overflow-hidden mt-1"
+                      className="w-full flex items-center justify-center gap-2 py-2.5 sm:py-3 rounded-xl text-sm font-bold text-white transition-all relative overflow-hidden cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow-sm"
                       style={{ background: `linear-gradient(90deg, ${accentColor}, ${accentColor}cc)` }}
-                      whileHover={{ scale: 1.02, y: -1 }}
-                      whileTap={{ scale: 0.98 }}
+                      whileHover={{ scale: status === 'loading' ? 1 : 1.01, y: status === 'loading' ? 0 : -1 }}
+                      whileTap={{ scale: status === 'loading' ? 1 : 0.98 }}
                     >
                       {/* Sheen on hover */}
                       <motion.span
@@ -368,15 +403,21 @@ const EnquiryModal = ({
                     <p className="text-center text-[10px] text-slate-400">
                       🔒 Your information is secure and will never be shared.
                     </p>
-                  </motion.form>
-                )}
-              </AnimatePresence>
-            </div>
+                  </div>
+                </motion.form>
+              )}
+            </AnimatePresence>
           </motion.div>
         </motion.div>
       )}
     </AnimatePresence>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalContent, document.body);
+  }
+
+  return modalContent;
 };
 
 export default EnquiryModal;

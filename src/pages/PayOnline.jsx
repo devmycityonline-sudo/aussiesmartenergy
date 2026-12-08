@@ -246,6 +246,9 @@ const PayOnline = () => {
           title: form.projectNumber ? `Project Payment - ${form.projectNumber}` : 'Online Payment',
         });
         setPendingBanner(getPendingPaymentSession());
+      } else {
+        // Generate a fresh idempotencyKey after a failed session creation so retry starts cleanly
+        idempotencyKeyRef.current = generateIdempotencyKey();
       }
       setStatus('error');
       if (!err.response) {

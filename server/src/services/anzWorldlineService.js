@@ -416,7 +416,6 @@ export const getCredentials = () => {
         .replace(/^https?:\/\//i, '')
         .replace(/\/.*$/, '')
         .trim();
-
     return {
         nodeEnv,
         env,
@@ -575,7 +574,12 @@ export const assertValidAnzStartupConfig = () => {
  */
 const getSdkClient = () => {
     const { isProd, apiKeyId, secretApiKey, merchantId, host } = getCredentials();
-    const currentKey = `${host}|${merchantId || ''}|${apiKeyId || ''}`;
+    const secretFingerprint = crypto
+        .createHash('sha256')
+        .update(String(secretApiKey || ''))
+        .digest('hex')
+        .slice(0, 12);
+    const currentKey = `${host}|${merchantId || ''}|${apiKeyId || ''}|${secretFingerprint}`;
     if (sdkClient && sdkClientKey === currentKey) return sdkClient;
 
     const verification = verifyAnzWorldlineConfig();
@@ -615,8 +619,13 @@ const getSdkClient = () => {
 export const __setSdkClientForTests = (client) => {
     sdkClient = client;
     if (client) {
-        const { apiKeyId, merchantId, host } = getCredentials();
-        sdkClientKey = `${host}|${merchantId || ''}|${apiKeyId || ''}`;
+        const { apiKeyId, secretApiKey, merchantId, host } = getCredentials();
+        const secretFingerprint = crypto
+            .createHash('sha256')
+            .update(String(secretApiKey || ''))
+            .digest('hex')
+            .slice(0, 12);
+        sdkClientKey = `${host}|${merchantId || ''}|${apiKeyId || ''}|${secretFingerprint}`;
     } else {
         sdkClientKey = '';
     }
@@ -720,7 +729,7 @@ export const createHostedCheckoutSession = async ({
     packageDetails = {},
     projectNumber = '',
 }) => {
-    const { isSimulation, merchantId, host } = getCredentials();
+    const { isSimulation, env, merchantId, apiKeyId, host } = getCredentials();
     const verification = verifyAnzWorldlineConfig();
 
     // In Production or Sandbox mode, configuration MUST be valid
@@ -805,7 +814,11 @@ export const createHostedCheckoutSession = async ({
             if (response?.isSuccess === false) {
                 const apiErrMsg = extractGatewayErrorMessage(response, `ANZ Worldline API Error (Status ${response?.status || 403})`);
                 if (!isSimulation) {
-                    throw new Error(`ANZ Worldline API Gateway Error: ${apiErrMsg}`);
+                    const err = new Error(`ANZ Worldline API Gateway Error: ${apiErrMsg}`);
+                    err.status = response?.status || 403;
+                    err.errorId = response?.body?.errorId || null;
+                    err.gatewayErrors = response?.body?.errors || undefined;
+                    throw err;
                 }
                 console.warn(`⚠️ [ANZ Worldline Development Notice] Gateway returned ${apiErrMsg}. Development simulation active.`);
             } else {
@@ -845,13 +858,21 @@ export const createHostedCheckoutSession = async ({
             console.error('❌ [ANZ Worldline API] CreateHostedCheckout Exception:', {
                 status: error?.status || error?.response?.status || null,
                 code: error?.code || null,
+                errorId: error?.errorId || error?.body?.errorId || error?.response?.body?.errorId || null,
                 message: error?.message || 'Unknown gateway error',
-                errors: error?.body?.errors || error?.response?.body?.errors || undefined,
+                errors: error?.gatewayErrors || error?.body?.errors || error?.response?.body?.errors || undefined,
+                host,
+                environment: env,
+                merchantId: maskCredential(merchantId),
+                apiKey: maskCredential(apiKeyId),
             });
 
             if (!isSimulation) {
                 const wrappedErr = new Error(error?.message || 'ANZ Worldline Payment Gateway communication failed.');
                 if (error?.code) wrappedErr.code = error.code;
+                if (error?.status) wrappedErr.status = error.status;
+                if (error?.errorId) wrappedErr.errorId = error.errorId;
+                if (error?.gatewayErrors) wrappedErr.gatewayErrors = error.gatewayErrors;
                 throw wrappedErr;
             }
         }
@@ -1015,7 +1036,7 @@ export const getHostedCheckoutStatus = async (hostedCheckoutId, queryParams = {}
         throw createGatewayUnavailableError('Hosted Checkout ID is required to fetch status.', 'MISSING_CHECKOUT_ID');
     }
 
-    const { isSimulation, merchantId } = getCredentials();
+    const { isSimulation, env, merchantId, apiKeyId, host } = getCredentials();
     const client = getSdkClient();
 
     // Query param override & mock check are strictly forbidden unless PAYMENT_MODE=simulation
@@ -1058,6 +1079,16 @@ export const getHostedCheckoutStatus = async (hostedCheckoutId, queryParams = {}
         console.log(`✅ [ANZ Worldline API] GetHostedCheckout Status for ${hostedCheckoutId}: HTTP ${response?.status ?? 200} (isSuccess=${response?.isSuccess !== false})`);
 
         if (!response || response.isSuccess === false) {
+            console.error('❌ [ANZ Worldline API] GetHostedCheckout Rejected:', {
+                httpStatus: response?.status ?? null,
+                errorId: response?.body?.errorId || null,
+                errors: response?.body?.errors || undefined,
+                host,
+                environment: env,
+                merchantId: maskCredential(merchantId),
+                apiKey: maskCredential(apiKeyId),
+                hostedCheckoutId,
+            });
             if (options.existingTransactionId) {
                 console.warn(`⚠️ [ANZ Worldline API] GetHostedCheckout failed for ${hostedCheckoutId}; falling back to GetPayment(${options.existingTransactionId}).`);
                 return await getPaymentByIdFromGateway(options.existingTransactionId, options);
@@ -1451,10 +1482,61 @@ export const verifyWebhookSignature = async (req) => {
     return result.valid;
 };
 
+/**
+ * Non-transactional ANZ Worldline connectivity & credential authorization check via GET /v2/{merchantId}/services/testconnection.
+ */
+export const testGatewayConnection = async () => {
+    const creds = getCredentials();
+    const verification = verifyAnzWorldlineConfig();
+    if (!verification.isValid) {
+        return {
+            ok: false,
+            stage: 'config_verification',
+            environment: creds.env,
+            host: creds.host,
+            merchantId: maskCredential(creds.merchantId),
+            apiKey: maskCredential(creds.apiKeyId),
+            message: verification.message,
+        };
+    }
+
+    const client = getSdkClient();
+    if (!client) {
+        return {
+            ok: false,
+            stage: 'sdk_init',
+            environment: creds.env,
+            host: creds.host,
+            merchantId: maskCredential(creds.merchantId),
+            apiKey: maskCredential(creds.apiKeyId),
+            message: 'ANZ Worldline SDK client could not be initialized.',
+        };
+    }
+
+    const response = await withTimeout(
+        client.services.testConnection(creds.merchantId),
+        getGatewayTimeoutMs(),
+        'testConnection'
+    );
+
+    return {
+        ok: response?.isSuccess !== false,
+        httpStatus: response?.status ?? null,
+        errorId: response?.body?.errorId || null,
+        errors: response?.body?.errors || undefined,
+        body: response?.body || undefined,
+        environment: creds.env,
+        host: creds.host,
+        merchantId: maskCredential(creds.merchantId),
+        apiKey: maskCredential(creds.apiKeyId),
+    };
+};
+
 export default {
     getCredentials,
     verifyAnzWorldlineConfig,
     assertValidAnzStartupConfig,
+    testGatewayConnection,
     createHostedCheckoutSession,
     getHostedCheckoutStatus,
     getPaymentByIdFromGateway,

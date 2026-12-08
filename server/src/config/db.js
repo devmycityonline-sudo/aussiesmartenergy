@@ -34,7 +34,8 @@ export const extractMongoDbName = (mongoUri = '') => {
 };
 
 /**
- * Detect whether the server is running in local development (never triggers on Render).
+ * Detect whether the server is running in local development (never triggers on Render
+ * or when NODE_ENV is explicitly set to 'production').
  */
 export const isLocalRuntimeEnvironment = () => {
     const isRender = Boolean(
@@ -44,8 +45,7 @@ export const isLocalRuntimeEnvironment = () => {
     );
     if (isRender) return false;
     const nodeEnv = String(process.env.NODE_ENV || '').trim().toLowerCase();
-    const frontendUrl = String(process.env.FRONTEND_URL || '').trim().toLowerCase();
-    return nodeEnv !== 'production' || frontendUrl.includes('localhost') || frontendUrl.includes('127.0.0.1');
+    return nodeEnv !== 'production';
 };
 
 /**
